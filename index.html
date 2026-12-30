@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Book Library</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f4f6;color:#111827;font:15px/1.45 system-ui,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:2;background:#f3f4f6;padding:14px 14px 8px}
+.wrap{max-width:640px;margin:auto}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h1{font-size:21px;margin:0;flex:1;color:#1e3a8a}
+button,.btn{font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 14px;background:#1e3a8a;color:#fff;cursor:pointer;text-decoration:none;text-align:center}
+.alt{background:#dbeafe;color:#1e3a8a}
+.danger{background:#fee2e2;color:#991b1b}
+input,select,textarea{font:inherit;width:100%;padding:10px;border:1px solid #d1d5db;border-radius:10px;background:#fff;color:inherit}
+#search{margin:10px 0}
+.tabs button{border-radius:99px;background:#fff;color:#1e3a8a;padding:7px 14px}
+.tabs button[aria-pressed=true]{background:#1e3a8a;color:#fff}
+main{padding:6px 14px 30px}
+.card{background:#fff;border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0001;cursor:pointer;overflow-wrap:anywhere}
+.card h2{font-size:17px;margin:8px 0 0}
+.badge,.tag{display:inline-block;border-radius:99px;padding:2px 9px;font-size:12px}
+.badge{background:#dbeafe;color:#1e3a8a;font-weight:700}
+.tag{background:#f3f4f6}
+.muted{color:#6b7280}
+.note{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:8px 0}
+dialog{border:0;border-radius:16px;padding:18px;width:min(94vw,520px);max-height:92vh;color:inherit}
+dialog::backdrop{background:#0008}
+label{display:block;font-weight:600;margin-top:10px}
+.drop{border:2px dashed #1e3a8a;border-radius:12px;padding:16px;background:#f8fafc}
+#reader{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;border-radius:0;padding:0}
+#reader[open]{display:flex;flex-direction:column}
+#reader .row{padding:10px}
+#frame{flex:1;border:0;width:100%}
+#noview{padding:30px 20px;text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="row"><h1>My Book Library</h1><button class="alt" id="backupBtn">Backup</button><button id="addBtn">+ Add Book</button></div>
+  <input id="search" type="search" placeholder="Search title, author or tag" aria-label="Search books">
+  <div class="row tabs">
+    <button data-f="" aria-pressed="true">All Books</button>
+    <button data-f="Reading" aria-pressed="false">Reading</button>
+    <button data-f="Completed" aria-pressed="false">Completed</button>
+  </div>
+</div></header>
+<main class="wrap" id="list"></main>
+
+<dialog id="editor"><form id="form">
+  <h2 id="heading" style="margin:0"></h2>
+  <label id="pick" class="drop">Choose a PDF<input id="file" type="file" accept="application/pdf"></label>
+  <label>Title<input id="title" required></label>
+  <label>Author<input id="author"></label>
+  <label>Category tags (comma-separated)<input id="tags"></label>
+  <label>Reading status<select id="status"><option>To Read</option><option>Reading</option><option>Completed</option></select></label>
+  <label>Notes &amp; Key Takeaways<textarea id="notes" rows="5"></textarea></label>
+  <div class="row" style="margin-top:14px">
+    <button id="save">Save book</button>
+    <button type="button" class="alt" data-close>Cancel</button>
+    <button type="button" class="danger" id="del">Delete book</button>
+  </div>
+</form></dialog>
+
+<dialog id="backup">
+  <h2 style="margin-top:0">Backup</h2>
+  <p>The backup is one JSON file holding your books, notes and PDFs.</p>
+  <div class="row"><button id="exportBtn">Export backup</button><button class="alt" data-close>Close</button></div>
+  <label class="drop">Import a backup<input id="importFile" type="file" accept=".json,application/json"></label>
+  <p class="muted">Importing adds books and overwrites matching ones.</p>
+</dialog>
+
+<dialog id="reader">
+  <div class="row"><button id="closeReader">Close Reader</button><a class="btn alt" id="external">Open in External App</a></div>
+  <iframe id="frame" title="PDF reader"></iframe>
+  <div id="noview" hidden>This browser can’t show PDFs inside the page. Tap <b>Open in External App</b>, then open the downloaded file with your PDF reader.</div>
+</dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+let db,books=[],filter='',editing=null,url=null;
+
+const open=new Promise((ok,no)=>{
+  const r=indexedDB.open('myBookLibrary',1);
+  r.onupgradeneeded=()=>{r.result.createObjectStore('books',{keyPath:'id'});r.result.createObjectStore('pdfs')};
+  r.onsuccess=()=>ok(r.result);
+  r.onerror=()=>no(r.error);
+});
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const getPdf=id=>req(db.transaction('pdfs').objectStore('pdfs').get(id));
+
+// One transaction, so a book and its PDF are saved or removed together
+function write(fn){
+  return new Promise((ok,no)=>{
+    const t=db.transaction(['books','pdfs'],'readwrite');
+    t.oncomplete=ok;
+    t.onabort=()=>no(t.error);
+    fn(t.objectStore('books'),t.objectStore('pdfs'));
+  });
+}
+function fail(e){
+  alert(e&&e.name==='QuotaExceededError'?'Not enough storage space. Free some space and try again.':'That didn’t work: '+(e&&e.message||e));
+}
+async function load(){
+  books=await req(db.transaction('books').objectStore('books').getAll());
+  books.sort((a,b)=>b.added-a.added);
+  render();
+}
+function el(tag,text,cls){
+  const e=document.createElement(tag);
+  e.textContent=text||'';
+  if(cls)e.className=cls;
+  return e;
+}
+function render(){
+  const q=$('search').value.trim().toLowerCase();
+  const shown=books.filter(b=>(!filter||b.status===filter)&&[b.title,b.author,...b.tags].join(' ').toLowerCase().includes(q));
+  $('list').replaceChildren(...shown.map(b=>{
+    const c=el('article','','card'),top=el('div','','row'),tags=el('div','','row'),btn=el('button','Open PDF');
+    c.tabIndex=0;
+    top.append(el('span','BOOK','badge'),el('span',b.status,'muted'));
+    tags.append(...b.tags.map(t=>el('span',t,'tag')));
+    c.append(top,el('h2',b.title),el('div',b.author||'Unknown author','muted'),tags,el('p',b.notes,'note'),btn);
+    btn.onclick=e=>{e.stopPropagation();read(b)};
+    c.onclick=()=>edit(b);
+    c.onkeydown=e=>{if(e.key==='Enter'&&e.target===c)edit(b)};
+    return c;
+  }));
+  if(!shown.length)$('list').append(el('p',books.length?'No books match. Try another search or tab.':'Your shelf is empty. Tap “+ Add Book” to save your first PDF.','muted'));
+}
+function edit(b){
+  editing=b||null;
+  $('form').reset();
+  $('heading').textContent=b?'Edit book':'Add book';
+  $('pick').hidden=!!b;
+  $('del').hidden=!b;
+  $('file').required=!b;
+  if(b){
+    for(const k of ['title','author','status','notes'])$(k).value=b[k];
+    $('tags').value=b.tags.join(', ');
+  }
+  $('editor').showModal();
+}
+$('file').onchange=()=>{
+  const f=$('file').files[0];
+  if(f&&!$('title').value)$('title').value=f.name.replace(/\.pdf$/i,'').replace(/_+/g,' ');
+};
+$('form').onsubmit=async e=>{
+  e.preventDefault();
+  const f=$('file').files[0];
+  const b={
+    id:editing?editing.id:Date.now().toString(36)+Math.random().toString(36).slice(2),
+    added:editing?editing.added:Date.now(),
+    title:$('title').value.trim()||'Untitled',
+    author:$('author').value.trim(),
+    tags:$('tags').value.split(',').map(t=>t.trim()).filter(Boolean),
+    status:$('status').value,
+    notes:$('notes').value
+  };
+  $('save').disabled=true;
+  try{
+    let blob;
+    if(!editing){
+      blob=new Blob([await f.arrayBuffer()],{type:'application/pdf'});
+      if(navigator.storage&&navigator.storage.persist)await navigator.storage.persist().catch(()=>{});
+    }
+    await write((bs,ps)=>{bs.put(b);if(blob)ps.put(blob,b.id)});
+    $('editor').close();
+    await load();
+  }catch(err){fail(err)}
+  $('save').disabled=false;
+};
+$('del').onclick=async()=>{
+  if(!confirm('Delete “'+editing.title+'” and its PDF?'))return;
+  try{
+    const id=editing.id;
+    await write((bs,ps)=>{bs.delete(id);ps.delete(id)});
+    $('editor').close();
+    await load();
+  }catch(err){fail(err)}
+};
+const fileName=s=>s.replace(/[\\/:*?"<>|]/g,'-');
+async function read(b){
+  try{
+    const blob=await getPdf(b.id);
+    if(!blob)return alert('The PDF for this book is missing.');
+    url=URL.createObjectURL(blob);
+    const inline=navigator.pdfViewerEnabled!==false&&!/Android/i.test(navigator.userAgent);
+    $('frame').hidden=!inline;
+    $('noview').hidden=inline;
+    if(inline)$('frame').src=url;
+    $('external').href=url;
+    $('external').download=fileName(b.title)+'.pdf';
+    $('reader').showModal();
+  }catch(err){fail(err)}
+}
+$('closeReader').onclick=()=>$('reader').close();
+$('reader').onclose=()=>{
+  $('frame').removeAttribute('src');
+  const old=url;
+  setTimeout(()=>URL.revokeObjectURL(old),60000); // lets a download finish
+};
+
+const toBase64=blob=>new Promise((ok,no)=>{
+  const r=new FileReader();
+  r.onload=()=>ok(r.result.split(',')[1]);
+  r.onerror=()=>no(r.error);
+  r.readAsDataURL(blob);
+});
+function fromBase64(s){
+  const bin=atob(s),bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+  return new Blob([bytes],{type:'application/pdf'});
+}
+// Backup layout: one book per line, so large libraries can be imported piece by piece
+$('exportBtn').onclick=async()=>{
+  $('exportBtn').disabled=true;
+  try{
+    const parts=['{"app":"myBookLibrary","books":[\n'];
+    for(let i=0;i<books.length;i++){
+      const blob=await getPdf(books[i].id);
+      const line=JSON.stringify({...books[i],pdf:blob?await toBase64(blob):''});
+      parts.push(new Blob([(i?',':'')+line+'\n']));
+    }
+    parts.push(']}');
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob(parts,{type:'application/json'}));
+    a.download='library-backup-'+new Date().toISOString().slice(0,10)+'.json';
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  }catch(err){fail(err)}
+  $('exportBtn').disabled=false;
+};
+async function importLine(line){
+  line=line.replace(/^,/,'').trim();
+  if(!line||line===']}'||line.startsWith('{"app":'))return 0;
+  const {pdf,...b}=JSON.parse(line);
+  if(typeof b.id!=='string'||typeof b.title!=='string'||!Array.isArray(b.tags))throw new Error('This is not a library backup.');
+  const blob=pdf?fromBase64(pdf):null;
+  await write((bs,ps)=>{bs.put(b);if(blob)ps.put(blob,b.id)});
+  return 1;
+}
+$('importFile').onchange=async()=>{
+  const f=$('importFile').files[0];
+  if(!f)return;
+  let count=0,pending=[];
+  try{
+    const reader=f.stream().pipeThrough(new TextDecoderStream()).getReader();
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)break;
+      const pieces=value.split('\n');
+      for(let i=0;i<pieces.length;i++){
+        pending.push(pieces[i]);
+        if(i<pieces.length-1){count+=await importLine(pending.join(''));pending=[]}
+      }
+    }
+    count+=await importLine(pending.join(''));
+    alert('Imported '+count+' book(s).');
+    $('backup').close();
+  }catch(err){fail(err)}
+  $('importFile').value='';
+  load();
+};
+
+$('addBtn').onclick=()=>edit();
+$('backupBtn').onclick=()=>$('backup').showModal();
+$('search').oninput=render;
+document.querySelectorAll('[data-close]').forEach(x=>x.onclick=()=>x.closest('dialog').close());
+document.querySelectorAll('[data-f]').forEach(x=>x.onclick=()=>{
+  filter=x.dataset.f;
+  document.querySelectorAll('[data-f]').forEach(y=>y.setAttribute('aria-pressed',y===x));
+  render();
+});
+open.then(d=>{db=d;return load()}).catch(fail);
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
